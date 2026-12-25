@@ -346,6 +346,43 @@ describe('@qa/api tenant isolation, local permissions, suspension and edition bo
     await app.close();
   });
 
+  it('pages equal-time findings once per identity and keeps every page tenant scoped', async () => {
+    const { app } = createApiApp({ pool: appPool, evidenceDir });
+    await app.ready();
+    try {
+      await migrationPool.query(
+        `INSERT INTO findings (org_id, project_id, environment_id, fingerprint, rule_id, category, severity,
+            confidence, lifecycle, title, description, remediation, tool_reference, first_seen_run_id, last_seen_run_id)
+         SELECT $1, $2, $3, 'paging-' || i, 'shared-rule', 'functional', 'high', 0.9, 'verified_open',
+            'Pagination fixture', 'Description', 'Fix', 'playwright', $4, $4 FROM generate_series(1, 201) AS i`,
+        [orgB, projectB, envB, runB],
+      );
+      const read = (token: string, offset: number) => app.inject({
+        method: 'GET', url: `/api/v1/findings?projectId=${projectB}&offset=${offset}`,
+        headers: { authorization: `Bearer ${token}` },
+      });
+      const first = await read(tokenOwnerB, 0);
+      const last = await read(tokenOwnerB, 200);
+      expect(first.statusCode).toBe(200);
+      expect(last.statusCode).toBe(200);
+      expect(first.json()).toMatchObject({ workspace: orgB + ':' + ownerBId, hasMore: true });
+      expect(first.json().findings).toHaveLength(200);
+      expect(last.json().hasMore).toBe(false);
+      const rows = [...first.json().findings, ...last.json().findings];
+      expect(new Set(rows.map((f) => f.id)).size).toBe(202);
+      expect(rows).toHaveLength(202);
+      for (const offset of [0, 200]) {
+        const denied = await read(tokenOwnerA, offset);
+        expect(denied.statusCode).toBe(200);
+        expect(denied.json()).toEqual({ workspace: orgA + ':' + ownerAId, hasMore: false, findings: [] });
+      }
+      expect((await read(tokenOwnerB, -1)).statusCode).toBe(400);
+    } finally {
+      await migrationPool.query("DELETE FROM findings WHERE org_id = $1 AND project_id = $2 AND rule_id = 'shared-rule'", [orgB, projectB]);
+      await app.close();
+    }
+  });
+
   it('isolates Tenant A from Tenant B projects, runs, findings, artifacts and usage', async () => {
     const { app } = createApiApp({ pool: appPool, evidenceDir });
     await app.ready();

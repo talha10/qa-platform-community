@@ -212,7 +212,7 @@ export interface AuditReportViewProps {
   initialReportData?: RunReportDetailPayload | null;
   initialArtifactId?: string;
   capabilities?: ReadonlyArray<{ id: string; name: string; available: boolean; auditBrowsers?: string[]; checkedAt?: string }>;
-  onRunCancelled?: () => void;
+  onRunSettled?: () => void;
   onSelectFinding?: (findingId: string) => void;
   onError?: (message: string) => void;
 }
@@ -494,7 +494,7 @@ export function AuditReportView({
   initialReportData = null,
   initialArtifactId,
   capabilities = [],
-  onRunCancelled,
+  onRunSettled,
   onSelectFinding,
   onError,
 }: AuditReportViewProps) {
@@ -545,6 +545,7 @@ export function AuditReportView({
       return;
     }
     if (runId) {
+      setData((current) => current?.run.id === runId ? current : null);
       void loadReport();
     } else {
       setData(null);
@@ -561,9 +562,18 @@ export function AuditReportView({
   const active = data?.run.id === runId && ['queued', 'discovering', 'running', 'verifying'].includes(data.run.status);
   useEffect(() => {
     if (!active) return;
-    const timer = window.setInterval(() => void loadReport(), 4000);
-    return () => window.clearInterval(timer);
-  }, [active, loadReport]);
+    if (loading) return;
+    const timer = window.setTimeout(() => void loadReport(), 4000);
+    return () => window.clearTimeout(timer);
+  }, [active, loading, loadReport]);
+
+  const notifiedRun = useRef<string | null>(null);
+  useEffect(() => {
+    if (!runId || data?.run.id !== runId || active || notifiedRun.current === runId) return;
+    if (!['completed', 'partial', 'failed', 'cancelled'].includes(data.run.status)) return;
+    notifiedRun.current = runId;
+    onRunSettled?.();
+  }, [runId, active, data, onRunSettled]);
 
   const handleCancelRun = async () => {
     if (!runId || cancelling) return;
@@ -571,7 +581,6 @@ export function AuditReportView({
     try {
       await apiFetch(`/api/v1/runs/${runId}/cancel`, { method: 'POST' });
       await loadReport();
-      onRunCancelled?.();
     } catch (e) {
       const msg = (e as Error).message;
       setError(msg);

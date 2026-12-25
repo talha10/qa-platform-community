@@ -22,15 +22,16 @@ export async function prepareRole(url, password) {
   }
 }
 
-export async function seed(url, credentials, testing) {
+export async function seed(url, credentials, testing, otherTestWorkspace = false) {
+  if (otherTestWorkspace && !testing) throw new Error("Extra workspace requires a disposable verification database");
   const pool = createPool(url);
   try {
     return await withTx(pool, async (db) => {
-      const slug = testing ? 'community-e2e' : 'community';
+      const slug = otherTestWorkspace ? 'community-e2e-other' : testing ? 'community-e2e' : 'community';
       const existing = await db.query('SELECT id FROM organizations WHERE slug=$1', [slug]);
       if (existing.rowCount) return existing.rows[0].id;
       const org = (await db.query('INSERT INTO organizations (name,slug) VALUES ($1,$2) RETURNING id',
-        [testing ? 'QA E2E Community' : 'Community Lab', slug])).rows[0].id;
+        [otherTestWorkspace ? 'QA E2E Other' : testing ? 'QA E2E Community' : 'Community Lab', slug])).rows[0].id;
       const user = (await db.query(
         'INSERT INTO users (email,display_name,password_hash) VALUES ($1,$2,$3) RETURNING id',
         [credentials.email, 'Fixture Maintainer', hashPassword(credentials.password)],

@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
+import { fetchFindingsList } from '@/lib/findings';
 import { projectOptionLabel, type ProjectIdentity } from '@/lib/project-identity';
 import { APP_NAV_ITEMS, AppShell, type AppNavTab } from '@/components/AppShell';
 import { OverviewView, ProjectsView } from '@/components/OverviewAndProjects';
@@ -75,6 +76,8 @@ interface RunSummary {
 
 interface Finding {
   id: string;
+  project_id: string;
+  environment_id: string;
   project_name?: string;
   environment_name?: string;
   rule_id: string;
@@ -88,6 +91,9 @@ interface Finding {
   affected_urls: string[];
   reproduction_count: number;
 }
+
+const isActive = (run: RunSummary) => ['queued', 'discovering', 'running', 'verifying'].includes(run.status);
+const isOpen = (finding: Finding) => ['verified_open', 'reopened', 'candidate'].includes(finding.lifecycle);
 
 const PHASE1_MODULES = [
   { id: 'playwright_health', label: 'Page & Browser Health (Playwright)' },
@@ -165,15 +171,6 @@ export default function DashboardPage() {
   const [rbProfiles, setRbProfiles] = useState<string[]>(['desktop-1920', 'mobile-390']);
   const [preflightResult, setPreflightResult] = useState<Record<string, unknown> | null>(null);
 
-  // Run Detail state
-  const [runDetail, setRunDetail] = useState<{
-    run: Record<string, unknown>;
-    jobs: Array<Record<string, unknown>>;
-    artifacts: Array<Record<string, unknown>>;
-    pages: Array<Record<string, unknown>>;
-    results: Array<Record<string, unknown>>;
-  } | null>(null);
-
   // Findings selection for retest
   const [selectedFindingIds, setSelectedFindingIds] = useState<string[]>([]);
 
@@ -210,12 +207,86 @@ export default function DashboardPage() {
 
   const [capRegistry, setCapRegistry] = useState<CapabilityEntry[]>([]);
 
-  const loadAll = useCallback(async () => {
+  const workspace = auth ? auth.orgId + ':' + auth.userId : '';
+  const [findingsLoading, setFindingsLoading] = useState(true);
+  const [findingsError, setFindingsError] = useState<string | null>(null);
+  const [watching, setWatching] = useState(false);
+  const pending = useRef<AbortController | null>(null);
+  const workspaceLoad = useRef(0);
+  const previousWorkspace = useRef('');
+
+  // Read run state first. A terminal run has committed its findings by the
+  // time we fetch the list. Only the latest request may publish either result.
+  const refreshAudit = useCallback(async (reason: 'view' | 'mutation' | 'watch' = 'view') => {
+    if (!workspace || previousWorkspace.current !== workspace) return;
+    pending.current?.abort();
+    const controller = new AbortController();
+    const { signal } = controller;
+    pending.current = controller;
+    setWatching(true);
+    setFindingsError(null);
+    if (reason !== 'watch') setFindingsLoading(true);
     try {
-      const [pRes, rRes, fRes, sRes, hRes, schRes, notifRes, trRes, apiColRes, ldRes, secScanRes, dbRes, regRes] = await Promise.all([
+      const result = reason === 'mutation' ? null :
+        await apiFetch<{ runs: RunSummary[] }>('/api/v1/runs', { signal });
+      if (signal.aborted) return;
+      const next = await fetchFindingsList<Finding>(new URLSearchParams(), signal, workspace);
+      if (signal.aborted) return;
+      if (result) setRuns(result.runs);
+      setFindings(next);
+    } catch (err) {
+      if (!signal.aborted) setFindingsError(err instanceof Error ? err.message : 'Refresh failed.');
+    } finally {
+      if (!signal.aborted) {
+        setWatching(false);
+        setFindingsLoading(false);
+        pending.current = null;
+      }
+    }
+  }, [workspace]);
+  const refreshFindings = useCallback(() => {
+    void refreshAudit(findingsError ? 'view' : 'mutation');
+  }, [refreshAudit, findingsError]);
+
+  useEffect(() => {
+    const changed = previousWorkspace.current !== workspace;
+    previousWorkspace.current = workspace;
+    if (changed) {
+      pending.current?.abort();
+      setFindings([]);
+      setRuns([]);
+      setFindingsError(null);
+    }
+    if (tab !== 'findings') setSelectedFindingId(null);
+    if (workspace && (changed || tab === 'overview' || tab === 'findings' || tab === 'projects')) {
+      void refreshAudit();
+    }
+  }, [workspace, tab, refreshAudit]);
+
+  // The open report already watches its own execution. Only watch other
+  // outstanding work, and stop as soon as the last active run settles.
+  useEffect(() => {
+    if (!workspace || watching || findingsError || findingsLoading ||
+        !runs.some((run) => isActive(run) && !(tab === 'runs' && run.id === selectedRunId))) return;
+    const timer = window.setTimeout(() => void refreshAudit('watch'), 4000);
+    return () => window.clearTimeout(timer);
+  }, [workspace, watching, findingsError, findingsLoading, runs, selectedRunId, tab, refreshAudit]);
+
+  // Use the same tenant-wide snapshot for the sidebar, project cards and
+  // Overview. Triage filters and multiple occurrences do not change it.
+  const openByProject = new Map<string, number>();
+  for (const finding of findings) {
+    if (isOpen(finding)) openByProject.set(finding.project_id, (openByProject.get(finding.project_id) ?? 0) + 1);
+  }
+  const projectSummaries = projects.map((project) => ({
+    ...project, open_findings: openByProject.get(project.id) ?? 0,
+  }));
+
+  const loadAll = useCallback(async () => {
+    const request = ++workspaceLoad.current;
+    try {
+      const [pRes, sRes, hRes, schRes, notifRes, trRes, apiColRes, ldRes, secScanRes, dbRes, regRes] = await Promise.all([
         apiFetch<{ projects: Project[] }>('/api/v1/projects'),
-        apiFetch<{ runs: RunSummary[] }>('/api/v1/runs'),
-        apiFetch<{ findings: Finding[] }>('/api/v1/findings'),
         apiFetch<{ suites: Array<Record<string, unknown>> }>('/api/v1/test-suites'),
         apiFetch<{ proposals: Array<Record<string, unknown>> }>('/api/v1/healing-proposals'),
         apiFetch<{ schedules: Array<Record<string, unknown>> }>('/api/v1/schedules'),
@@ -227,8 +298,7 @@ export default function DashboardPage() {
         apiFetch<{ connections: Array<Record<string, unknown>>; checks: Array<Record<string, unknown>>; executions: Array<Record<string, unknown>> }>('/api/v1/db-checks'),
         apiFetch<{ registry: CapabilityEntry[]; runners: Array<Record<string, unknown>>; tools: Array<Record<string, unknown>> }>('/api/v1/capabilities/registry'),
       ]);
-      setRuns(rRes.runs);
-      setFindings(fRes.findings);
+      if (request !== workspaceLoad.current) return;
       setRunners(regRes.runners);
       setSuites(sRes.suites);
       setHealingProposals(hRes.proposals);
@@ -251,6 +321,7 @@ export default function DashboardPage() {
         const { environments } = await apiFetch<{ environments: Environment[] }>(`/api/v1/projects/${project.id}/environments`);
         return [project.id, environments] as const;
       })));
+      if (request !== workspaceLoad.current) return;
       // Publish the project list and its authorization choices in the same render.
       setProjects(pRes.projects);
       setEnvsByProject(envMap);
@@ -266,6 +337,7 @@ export default function DashboardPage() {
         }
       }
     } catch (err) {
+      if (request !== workspaceLoad.current) return;
       setWorkspaceStatus('unavailable');
       setErrorBanner((err as Error).message);
     }
@@ -285,35 +357,34 @@ export default function DashboardPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const loadRunDetail = useCallback(async (runId: string) => {
-    try {
-      const [det, pages, results] = await Promise.all([
-        apiFetch<{ run: Record<string, unknown>; jobs: Array<Record<string, unknown>>; artifacts: Array<Record<string, unknown>> }>(
-          `/api/v1/runs/${runId}`,
-        ),
-        apiFetch<{ pages: Array<Record<string, unknown>> }>(`/api/v1/runs/${runId}/pages`),
-        apiFetch<{ results: Array<Record<string, unknown>> }>(`/api/v1/runs/${runId}/results`),
-      ]);
-      setRunDetail({
-        run: det.run,
-        jobs: det.jobs,
-        artifacts: det.artifacts,
-        pages: pages.pages,
-        results: results.results,
-      });
-    } catch (err) {
-      setErrorBanner((err as Error).message);
-    }
+  const sessionEvents = useRef<BroadcastChannel | null>(null);
+  const invalidateSession = useCallback(() => {
+    pending.current?.abort();
+    previousWorkspace.current = '';
+    workspaceLoad.current++;
+    setAuth(null);
+    setFindings([]);
+    setSelectedFindingId(null);
+    setSelectedRunId(null);
+    window.location.replace('/');
   }, []);
 
   useEffect(() => {
-    if (!auth || !selectedRunId) return;
-    void loadRunDetail(selectedRunId);
-    const timer = setInterval(() => {
-      void loadRunDetail(selectedRunId);
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [auth, selectedRunId, loadRunDetail]);
+    // Cookies are shared between tabs. No user data goes through this channel.
+    const events = new BroadcastChannel('qa-community-session');
+    sessionEvents.current = events;
+    events.onmessage = invalidateSession;
+    return () => {
+      sessionEvents.current = null;
+      events.close();
+      pending.current?.abort();
+      workspaceLoad.current++;
+    };
+  }, [invalidateSession]);
+
+  function announceSessionChange() {
+    sessionEvents.current?.postMessage('changed');
+  }
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -325,6 +396,7 @@ export default function DashboardPage() {
       });
       const me = await apiFetch<{ auth: AuthInfo }>('/api/v1/auth/me');
       setLoginPassword('');
+      announceSessionChange();
       setAuth(me.auth);
       await loadAll();
     } catch (err) {
@@ -335,9 +407,8 @@ export default function DashboardPage() {
   async function handleLogout() {
     try {
       await apiFetch('/api/v1/auth/logout', { method: 'POST' });
-      // Discard the workspace, active requests and selected report before the next sign-in.
-      setAuth(null);
-      window.location.replace('/');
+      announceSessionChange();
+      invalidateSession();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Could not sign out. Please try again.');
     }
@@ -434,7 +505,7 @@ export default function DashboardPage() {
       });
       setSelectedRunId(res.run.id);
       navigateTo('runs');
-      await loadAll();
+      await refreshAudit();
     } catch (err) {
       setErrorBanner((err as Error).message);
     }
@@ -451,7 +522,7 @@ export default function DashboardPage() {
       setSelectedFindingIds([]);
       setSelectedRunId(res.run.id);
       navigateTo('runs');
-      await loadAll();
+      await refreshAudit();
     } catch (err) {
       setErrorBanner((err as Error).message);
     }
@@ -531,7 +602,7 @@ export default function DashboardPage() {
       counts={{
         projects: projects.length,
         runs: runs.length,
-        findings: findings.filter((f) => ['verified_open', 'reopened', 'candidate'].includes(f.lifecycle)).length,
+        findings: findingsLoading || findingsError ? undefined : findings.filter(isOpen).length,
       }}
       runnerHealth={workspaceStatus === 'ready' ? {
         online: runners.filter((r) => String(r.status).toLowerCase() === 'online').length,
@@ -542,13 +613,13 @@ export default function DashboardPage() {
         <h1 className="text-[28px] font-bold tracking-tight text-[var(--qa-text)]">
           {APP_NAV_ITEMS.find((item) => item.id === tab)?.label ?? 'Read-only Database Checks'}
         </h1>
-        <button
+        {tab !== 'findings' && <button
           type="button"
-          onClick={() => void loadAll()}
+          onClick={() => tab === 'runs' ? void refreshAudit() : void loadAll()}
           className="qa-btn-secondary inline-flex items-center gap-1.5 text-xs"
         >
           <RefreshCw className="h-3.5 w-3.5" /> Refresh
-        </button>
+        </button>}
       </div>}
 
       {errorBanner && (
@@ -585,7 +656,16 @@ export default function DashboardPage() {
         <p role="status">{workspaceStatus === 'loading' ? 'Loading workspace metrics…' : 'Workspace metrics unavailable.'}</p>
         {workspaceStatus === 'unavailable' && <button type="button" className="qa-btn-secondary" onClick={() => void loadAll()}>Retry</button>}
       </section>}
-      {tab === 'overview' && workspaceStatus === 'ready' && (
+      {(tab === 'overview' || tab === 'projects') && workspaceStatus === 'ready' && (findingsLoading || findingsError) && (
+        <section className="qa-panel space-y-3 p-5">
+          <h1>{tab === 'overview' ? 'Quality Engineering Overview' : 'Projects'}</h1>
+          {findingsLoading ? <p role="status">Loading findings…</p> : <>
+            <p role="alert">Could not load findings. {findingsError}</p>
+            <button className="qa-btn-secondary" type="button" onClick={() => void refreshAudit()}>Retry findings</button>
+          </>}
+        </section>
+      )}
+      {tab === 'overview' && workspaceStatus === 'ready' && !findingsLoading && !findingsError && (
         <OverviewView
           projects={projects}
           runs={runs}
@@ -601,9 +681,9 @@ export default function DashboardPage() {
         />
       )}
 
-      {tab === 'projects' && (
+      {tab === 'projects' && !(workspaceStatus === 'ready' && (findingsLoading || findingsError)) && (
         <ProjectsView
-          projects={projects}
+          projects={projectSummaries}
           envsByProject={envsByProject}
           onNavigate={navigateTo}
           onCreateProject={async (input) => {
@@ -658,7 +738,7 @@ export default function DashboardPage() {
           onRunCreated={(runId) => {
             setSelectedRunId(runId);
             navigateTo('runs');
-            void loadAll();
+            void refreshAudit();
           }}
           onNavigateToProjects={() => navigateTo('projects')}
           onError={(msg) => setErrorBanner(msg)}
@@ -676,9 +756,9 @@ export default function DashboardPage() {
               runId={selectedRunId}
               capabilities={capRegistry}
               initialArtifactId={requestedEvidence?.runId === selectedRunId ? requestedEvidence?.artifactId : undefined}
-              onRunCancelled={() => void loadAll()}
+              onRunSettled={() => void refreshAudit()}
               onSelectFinding={(id) => { setSelectedFindingId(id); navigateTo('findings'); }}
-              onError={(msg) => setErrorBanner(msg)}
+              onError={setErrorBanner}
             />
           </div>
         </div>
@@ -686,6 +766,10 @@ export default function DashboardPage() {
 
       {tab === 'findings' && (
         <FindingsTriageView
+          key={workspace}
+          workspace={workspace}
+          findingsLoading={findingsLoading}
+          findingsError={findingsError}
           findings={findings}
           projects={projects.map((project) => ({ id: project.id, name: projectOptionLabel(project, envsByProject[project.id]) }))}
           runs={runs}
@@ -693,10 +777,11 @@ export default function DashboardPage() {
           onRetestStarted={(runId) => {
             setSelectedRunId(runId);
             navigateTo('runs');
-            void loadAll();
+            void refreshAudit();
           }}
-          onFindingsUpdated={() => void loadAll()}
-          onError={(msg) => setErrorBanner(msg)}
+          onFindingsUpdated={refreshFindings}
+          onBackgroundChange={() => void refreshAudit()}
+          onError={setErrorBanner}
         />
       )}
         {tab === 'functional' && (

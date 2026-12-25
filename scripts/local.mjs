@@ -128,7 +128,12 @@ async function integration() {
     'exec','vitest','run','integration.test.ts','--no-file-parallelism'], { ...runtime, ...session, ...fixture, DATABASE_MIGRATION_URL: migration });
 }
 async function e2e(orgId) {
+  // A second disposable tenant exercises real session changes with no shared findings.
+  const otherPassword = token();
+  const otherEmail = 'other-workspace@example.test';
+  const otherOrgId = await seed(migration, { email: otherEmail, password: otherPassword }, true, true);
   await launch(node, ['node_modules/@playwright/test/cli.js','test','--workers=1','--reporter=list'], {
+    QA_E2E_OTHER_ORG: otherOrgId, QA_E2E_OTHER_EMAIL: otherEmail, QA_E2E_OTHER_PASSWORD: otherPassword,
     ...fixture, QA_E2E_ORG_ID: orgId, QA_E2E_EMAIL: email, QA_E2E_PASSWORD: config.LOGIN_PASSWORD,
   }, 'apps/dashboard');
 }

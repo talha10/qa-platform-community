@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { createIsolatedFixtureProject, signInToIsolatedWorkspace } from './isolated-workspace';
 
@@ -17,13 +18,15 @@ test('Phase 1 E2E: Login, Preflight, Start Audit Run, Inspect Inventory & Findin
 
   // 4. Create authorized project & run 5-Step Website Audits (Run Builder)
   await page.getByLabel('Workspace navigation').getByRole('button', { name: /^Projects/ }).click();
-  await page.getByLabel('Project Name').fill('E2E Fixture Site');
+  const projectName = `E2E Fixture Site ${randomUUID().slice(0, 8)}`;
+  await page.getByLabel('Project Name').fill(projectName);
   const createProject = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/api/v1/projects'));
   await page.getByRole('button', { name: 'Create Project' }).click();
   const createResult = await createProject;
   expect(createResult.status()).toBe(201);
   const { project, environment } = await createResult.json() as { project: { id: string }; environment: { id: string } };
-  await expect(page.getByText('E2E Fixture Site').first()).toBeVisible({ timeout: 10000 });
+  const created = page.getByRole('article').filter({ has: page.getByRole('heading', { name: projectName, exact: true }) });
+  await expect(created.locator(`[title="${project.id}"]`)).toBeVisible({ timeout: 10000 });
 
   await page.getByLabel('Workspace navigation').getByRole('button', { name: 'Website Audits', exact: true }).click();
   await expect(page.getByText('Target & Project').first()).toBeVisible({ timeout: 10000 });
@@ -83,7 +86,11 @@ test('Phase 1 E2E: Login, Preflight, Start Audit Run, Inspect Inventory & Findin
   expect(exported.ok()).toBe(true);
   const report = await exported.json();
   expect(report.runId).toBe(runId);
-  const example = report.findings.find((row: {ruleId: string}) => row.ruleId === 'axe-image-alt');
+  expect(report.selection).toMatchObject({ projectId: project.id, environmentId: environment.id });
+  const examples = report.findings.filter((row: {ruleId: string}) => row.ruleId === 'axe-image-alt');
+  expect(examples).toHaveLength(1);
+  const [example] = examples;
+  expect(example.id).toMatch(/^[a-f0-9-]{36}$/);
   expect(example.affectedUrls).toContain('http://127.0.0.1:13100/products');
   const { ruleId, category, severity, title, remediation, affectedUrls } = example;
   const { scopeMode, modules, status } = report;
@@ -101,11 +108,40 @@ test('Phase 1 E2E: Login, Preflight, Start Audit Run, Inspect Inventory & Findin
   await history.getByRole('textbox', { name: 'Search runs' }).fill('no-matching-run-9ab5');
   await expect(history.getByText('No runs match these filters.')).toBeVisible();
   await history.getByRole('textbox', { name: 'Search runs' }).fill('/products');
-  await expect(history.getByRole('button', { name: /E2E Fixture Site.*products/ }).first()).toBeVisible();
+  await expect(history.getByRole('button', { name: new RegExp(`${projectName}.*products.*${runId!.slice(0, 8)}`) })).toBeVisible();
 
-  // 6. Findings & Retests: verify axe-image-alt detected
+  // 6. A previous audit may have found the same rule. Require this run's finding.
+  const freshFindings = page.waitForResponse((response) =>
+    response.request().method() === 'GET' && response.url().endsWith('/api/v1/findings'),
+  { timeout: 10000 });
   await page.getByLabel('Workspace navigation').getByRole('button', { name: /^Findings & Retests/ }).click();
-  await expect(page.getByText('axe-image-alt').first()).toBeVisible({ timeout: 10000 });
+  const row = page.locator(`tr[data-finding-id="${example.id}"]`);
+  const [list] = await Promise.all([freshFindings, expect(row).toBeVisible({ timeout: 10000 })]);
+  expect(list.ok()).toBe(true);
+  expect((await list.json()).findings).toContainEqual(expect.objectContaining({
+    id: example.id, project_id: project.id, environment_id: environment.id, last_seen_run_id: runId,
+    project_name: projectName, rule_id: example.ruleId, affected_urls: example.affectedUrls,
+  }));
+  await expect(row).toContainText(projectName);
+  await expect(row).toContainText(example.ruleId);
+  await expect(row.getByText(example.affectedUrls[0], { exact: true })).toBeVisible();
+  await row.getByRole('button', { name: 'Details', exact: true }).click();
+  const details = page.getByRole('region', { name: 'Finding details', exact: true });
+  for (const rendered of [row, details]) {
+    await expect(rendered).toHaveAttribute('data-finding-id', example.id);
+    await expect(rendered).toHaveAttribute('data-project-id', project.id);
+    await expect(rendered).toHaveAttribute('data-environment-id', environment.id);
+    await expect(rendered).toHaveAttribute('data-run-id', runId!);
+    await expect(rendered).toHaveAttribute('data-rule-id', example.ruleId);
+  }
+  for (const value of [project.id, environment.id, runId, example.id, example.ruleId]) {
+    await expect(details.getByText(value, { exact: true })).toBeVisible();
+  }
+  await expect(details.getByRole('list', { name: 'Affected URLs' }).getByRole('listitem')).toHaveText(example.affectedUrls);
+  const occurrence = details.locator(`details[data-run-id="${runId}"]`);
+  await expect(occurrence.locator('summary')).toContainText(example.affectedUrls[0]);
+  await occurrence.locator('summary').click();
+  await expect(occurrence.getByRole('link', { name: 'Open source run' })).toHaveAttribute('href', `/#runs?run=${runId}`);
 
   await page.getByRole('button', { name: 'Functional Tests', exact: true }).click();
   const suiteName = `Fixture assertions ${project.id.slice(0, 8)}`;

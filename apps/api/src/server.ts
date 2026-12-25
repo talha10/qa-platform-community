@@ -857,6 +857,7 @@ export function createApiApp(opts?: {
         severity: z.string().optional(),
         category: z.string().optional(),
         lifecycle: z.string().optional(),
+        offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
       })
       .parse(req.query);
     return withTenantTx(pool, auth.orgId, auth.userId, async (c) => {
@@ -883,17 +884,22 @@ export function createApiApp(opts?: {
         clauses.push(`f.lifecycle = $${params.length}`);
       }
       const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+      params.push(q.offset);
       const res = await c.query(
         `SELECT f.*, p.name AS project_name, e.name AS environment_name
          FROM findings f
          JOIN projects p ON p.id = f.project_id
          JOIN environments e ON e.id = f.environment_id
          ${where}
-         ORDER BY f.updated_at DESC
-         LIMIT 200`,
+         ORDER BY f.updated_at DESC, f.id DESC
+         LIMIT 201 OFFSET $${params.length}`,
         params,
       );
-      return { findings: res.rows };
+      return {
+        findings: res.rows.slice(0, 200),
+        hasMore: res.rows.length > 200,
+        workspace: auth.orgId + ':' + auth.userId,
+      };
     });
   });
 

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckSquare,
@@ -11,10 +11,13 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
+import { fetchFindingsList } from '@/lib/findings';
 import { auditReportHref } from '@/lib/report-link';
 
 export interface TriageFinding {
   id: string;
+  org_id?: string;
+  last_seen_run_id?: string | null;
   project_id?: string;
   project_name?: string;
   environment_id?: string;
@@ -37,6 +40,8 @@ export interface FindingDetailResponse {
   finding: TriageFinding;
   occurrences: Array<{
     id: string;
+    finding_id?: string;
+    org_id?: string;
     run_id?: string;
     page_url?: string | null;
     profile_id?: string | null;
@@ -67,12 +72,16 @@ export interface FindingDetailResponse {
 }
 
 export interface FindingsTriageViewProps {
-  findings?: TriageFinding[];
+  workspace: string;
+  findings: TriageFinding[];
+  findingsLoading?: boolean;
+  findingsError?: string | null;
   projects?: Array<{ id: string; name: string }>;
-  runs?: Array<{ id: string; project_name?: string; created_at?: string }>;
+  runs?: Array<{ id: string; project_name?: string; created_at?: string; ended_at?: string | null }>;
   initialSelectedFindingId?: string | null;
-  onRetestStarted?: (runId: string) => void;
-  onFindingsUpdated?: () => void;
+  onRetestStarted: (runId: string) => void;
+  onFindingsUpdated: () => void;
+  onBackgroundChange: () => void;
   onError?: (message: string) => void;
 }
 
@@ -99,20 +108,49 @@ function severityBadgeClass(sev: string): string {
   return 'bg-slate-500/15 text-[var(--qa-muted,#a0b0c5)] border-[var(--qa-border,#2b394d)]';
 }
 
+// Tie results to the exact request, even if a user switches away and back to the same ID.
+function useTriageRead<T>(read: ((signal: AbortSignal) => Promise<T>) | null, revision?: string | null) {
+  const [attempt, setAttempt] = useState(0);
+  const request = useMemo(() => ({ read, attempt, revision }), [read, attempt, revision]);
+  const [result, setResult] = useState<{ request: typeof request; data?: T; error?: string } | null>(null);
+
+  useEffect(() => {
+    if (!request.read) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void request.read(signal).then(
+      (data) => { if (!signal.aborted) setResult({ request, data }); },
+      (err: unknown) => {
+        if (!signal.aborted) setResult({ request, error: (err instanceof Error && err.message) || 'Request failed.' });
+      },
+    );
+    return () => controller.abort();
+  }, [request]);
+
+  const current = result?.request === request ? result : null;
+  return {
+    data: current?.data,
+    error: current?.error,
+    loading: !!read && !current,
+    retry: () => setAttempt((value) => value + 1),
+  };
+}
+
 export function FindingsTriageView({
-  findings: externalFindings,
+  workspace,
+  findings,
+  findingsLoading = false,
+  findingsError,
   projects = [],
   runs = [],
   initialSelectedFindingId = null,
   onRetestStarted,
   onFindingsUpdated,
-  onError,
+  onBackgroundChange,
 }: FindingsTriageViewProps) {
-  const [items, setItems] = useState<TriageFinding[]>(externalFindings ?? []);
-  const [loading, setLoading] = useState(false);
-
   // Filters
   const [projectFilter, setProjectFilter] = useState('');
+  const [environmentFilter, setEnvironmentFilter] = useState('');
   const [runFilter, setRunFilter] = useState('');
   const [severityFilter, setSeverityFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
@@ -124,88 +162,93 @@ export function FindingsTriageView({
   const [retesting, setRetesting] = useState(false);
 
   // Detail Drawer
-  const [activeFindingId, setActiveFindingId] = useState<string | null>(initialSelectedFindingId);
-  const [detail, setDetail] = useState<FindingDetailResponse | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [triageLifecycle, setTriageLifecycle] = useState<string>('acknowledged');
+  const [activeFindingId, setActiveFindingId] = useState<string | null>(null);
+  const [triageLifecycle, setTriageLifecycle] = useState('');
   const [triageComment, setTriageComment] = useState('');
   const [triageSaving, setTriageSaving] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [savedFinding, setSavedFinding] = useState<TriageFinding | null>(null);
+  // Leaving this tab cannot roll back a write. Let it settle before refreshing its workspace.
+  const mutation = useRef(false);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
-  useEffect(() => {
-    if (externalFindings && !runFilter) {
-      setItems(externalFindings);
-    }
-  }, [externalFindings, runFilter]);
-
-  useEffect(() => {
-    if (initialSelectedFindingId) {
-      setActiveFindingId(initialSelectedFindingId);
-    }
-  }, [initialSelectedFindingId]);
-
-  const fetchFindings = useCallback(async () => {
-    setLoading(true);
+  const selectFinding = useCallback((id: string | null) => {
+    setActiveFindingId(id);
+    setTriageLifecycle('');
+    setTriageComment('');
     setLocalError(null);
-    try {
-      const params = new URLSearchParams();
-      if (projectFilter) params.set('projectId', projectFilter);
-      if (runFilter) params.set('runId', runFilter);
-      if (severityFilter) params.set('severity', severityFilter);
-      if (categoryFilter) params.set('category', categoryFilter);
-      if (lifecycleFilter) params.set('lifecycle', lifecycleFilter);
-      const qs = params.toString();
-      const res = await apiFetch<{ findings: TriageFinding[] }>(`/api/v1/findings${qs ? `?${qs}` : ''}`);
-      setItems(res.findings ?? []);
-    } catch (e) {
-      const msg = (e as Error).message;
-      setLocalError(msg);
-      onError?.(msg);
-    } finally {
-      setLoading(false);
-    }
-  }, [projectFilter, runFilter, severityFilter, categoryFilter, lifecycleFilter, onError]);
+  }, []);
 
   useEffect(() => {
-    // When runFilter is set or externalFindings is not provided, fetch from server
-    if (runFilter || !externalFindings) {
-      void fetchFindings();
-    }
-  }, [runFilter, externalFindings, fetchFindings]);
+    if (initialSelectedFindingId) selectFinding(initialSelectedFindingId);
+  }, [initialSelectedFindingId, selectFinding]);
 
-  const loadFindingDetail = useCallback(
-    async (findingId: string) => {
-      setDetailLoading(true);
-      setLocalError(null);
-      try {
-        const res = await apiFetch<FindingDetailResponse>(`/api/v1/findings/${findingId}`);
-        setDetail(res);
-        setTriageLifecycle(res.finding.lifecycle);
-      } catch (e) {
-        const msg = (e as Error).message;
-        setLocalError(msg);
-        onError?.(msg);
-      } finally {
-        setDetailLoading(false);
-      }
-    },
-    [onError],
-  );
+  // Run membership is based on occurrences, not the finding's last-seen run.
+  const readRun = useCallback((signal: AbortSignal) =>
+    fetchFindingsList<TriageFinding>(new URLSearchParams({ runId: runFilter }), signal, workspace),
+  [runFilter, workspace]);
+  // Re-read membership once when an in-progress filtered run finishes.
+  const filteredRun = runs.find((entry) => entry.id === runFilter);
+  const run = useTriageRead(runFilter ? readRun : null, filteredRun?.ended_at);
+  const loading = runFilter ? run.loading : findingsLoading;
+  const listError = runFilter ? run.error : findingsError;
+  const refresh = runFilter ? run.retry : onFindingsUpdated;
 
-  useEffect(() => {
-    if (activeFindingId) {
-      void loadFindingDetail(activeFindingId);
-    } else {
-      setDetail(null);
+  const items = useMemo(() => {
+    const shared = new Map(findings.map((finding) => [finding.id, finding]));
+    const members = runFilter ? run.data ?? [] : findings;
+    return members.map((finding) => {
+      // Keep the run membership, but use a newer shared lifecycle after a retest.
+      const latest = shared.get(finding.id);
+      const row = latest?.updated_at && latest.updated_at > (finding.updated_at ?? '') ? latest : finding;
+      if (savedFinding?.id === row.id && savedFinding.updated_at &&
+          savedFinding.updated_at > (row.updated_at ?? '')) return { ...row, ...savedFinding };
+      return row;
+    });
+  }, [findings, runFilter, run.data, savedFinding]);
+
+  const environments = useMemo(() => {
+    const options = new Map<string, string>();
+    for (const finding of findings) {
+      if (!finding.environment_id || (projectFilter && finding.project_id !== projectFilter)) continue;
+      options.set(finding.environment_id, finding.environment_name ?? 'Environment');
     }
-  }, [activeFindingId, loadFindingDetail]);
+    return [...options];
+  }, [findings, projectFilter]);
+
+  const changeScope = () => {
+    setSelectedIds([]);
+    selectFinding(null);
+  };
+
+  const active = items.find((f) => f.id === activeFindingId);
+  const revision = active?.updated_at;
+  const readDetail = useCallback(async (signal: AbortSignal) => {
+    const response = await apiFetch<FindingDetailResponse>(`/api/v1/findings/${activeFindingId}`, { signal });
+    const { finding, occurrences } = response;
+    const orgId = workspace.split(':')[0];
+    if (finding.id !== activeFindingId || finding.org_id !== orgId ||
+        occurrences.some((o) => o.finding_id !== finding.id || o.org_id !== orgId)) {
+      throw new Error('Finding identity does not match the active workspace.');
+    }
+    if (revision && finding.updated_at && finding.updated_at < revision) {
+      throw new Error('A newer finding revision is available.');
+    }
+    return response;
+  }, [activeFindingId, workspace, revision]);
+  const waitingForList = !active && loading;
+  const detailRequest = useTriageRead(activeFindingId && !waitingForList ? readDetail : null);
+  const detail = detailRequest.data;
+  const detailLoading = waitingForList || detailRequest.loading;
 
   const filteredItems = useMemo(() => {
     return items.filter((f) => {
-      if (projectFilter && f.project_id && f.project_id !== projectFilter) {
-        const proj = projects.find((p) => p.id === projectFilter);
-        if (proj && f.project_name !== proj.name) return false;
-      }
+      if (projectFilter && f.project_id !== projectFilter) return false;
+      if (environmentFilter && f.environment_id !== environmentFilter) return false;
       if (severityFilter && f.severity !== severityFilter) return false;
       if (categoryFilter && f.category !== categoryFilter) return false;
       if (lifecycleFilter && f.lifecycle !== lifecycleFilter) return false;
@@ -223,7 +266,7 @@ export function FindingsTriageView({
       }
       return true;
     });
-  }, [items, projectFilter, projects, severityFilter, categoryFilter, lifecycleFilter, searchQuery]);
+  }, [items, projectFilter, environmentFilter, severityFilter, categoryFilter, lifecycleFilter, searchQuery]);
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -239,8 +282,11 @@ export function FindingsTriageView({
     }
   };
 
+  const visibleSelection = filteredItems.filter((finding) => selectedIds.includes(finding.id)).map((f) => f.id);
+  const mutating = retesting || triageSaving;
   const triggerRetest = async (ids: string[]) => {
-    if (ids.length === 0 || retesting) return;
+    if (!ids.length || mutation.current) return;
+    mutation.current = true;
     setRetesting(true);
     setLocalError(null);
     try {
@@ -248,41 +294,45 @@ export function FindingsTriageView({
         method: 'POST',
         body: JSON.stringify({ findingIds: ids }),
       });
+      if (!mounted.current) return onBackgroundChange();
       setSelectedIds([]);
-      await fetchFindings();
-      if (activeFindingId && ids.includes(activeFindingId)) {
-        await loadFindingDetail(activeFindingId);
-      }
-      onFindingsUpdated?.();
-      onRetestStarted?.(res.run.id);
+      // The parent follows this run and refreshes the workspace on completion.
+      onRetestStarted(res.run.id);
     } catch (e) {
-      const msg = (e as Error).message;
-      setLocalError(msg);
-      onError?.(msg);
+      if (mounted.current) setLocalError((e as Error).message);
+      else onBackgroundChange();
     } finally {
-      setRetesting(false);
+      mutation.current = false;
+      if (mounted.current) setRetesting(false);
     }
   };
 
   const handleSaveTriage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeFindingId || triageSaving) return;
+    if (!detail || mutation.current) return;
+    mutation.current = true;
     setTriageSaving(true);
     setLocalError(null);
     try {
-      await apiFetch(`/api/v1/findings/${activeFindingId}/triage`, {
+      const { finding } = await apiFetch<{ finding: TriageFinding }>(`/api/v1/findings/${detail.finding.id}/triage`, {
         method: 'PATCH',
-        body: JSON.stringify({ lifecycle: triageLifecycle, comment: triageComment }),
+        body: JSON.stringify({ lifecycle: triageLifecycle || detail.finding.lifecycle, comment: triageComment }),
       });
+      if (!mounted.current) return onBackgroundChange();
+      if (finding.id !== detail.finding.id || finding.org_id !== workspace.split(':')[0]) {
+        throw new Error('Updated finding does not match the active workspace.');
+      }
+      setSavedFinding(finding);
+      setTriageLifecycle('');
       setTriageComment('');
-      await Promise.all([loadFindingDetail(activeFindingId), fetchFindings()]);
-      onFindingsUpdated?.();
+      // A new revision also refreshes the open drawer and its history.
+      onFindingsUpdated();
     } catch (e) {
-      const msg = (e as Error).message;
-      setLocalError(msg);
-      onError?.(msg);
+      if (mounted.current) setLocalError((e as Error).message);
+      else onBackgroundChange();
     } finally {
-      setTriageSaving(false);
+      mutation.current = false;
+      if (mounted.current) setTriageSaving(false);
     }
   };
 
@@ -294,15 +344,15 @@ export function FindingsTriageView({
           <div className="flex items-center gap-2">
             <ShieldAlert className="h-4 w-4 text-[var(--qa-primary,#55dac2)]" />
             <h2 className="text-base font-semibold text-[var(--qa-text,#ecf1f8)]">
-              Findings & Retests ({filteredItems.length})
+              Findings & Retests{!loading && !listError && ` (${filteredItems.length})`}
             </h2>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => void fetchFindings()}
-              disabled={loading}
+              onClick={refresh}
+              disabled={loading || mutating}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--qa-border,#2b394d)] bg-[var(--qa-surface-2,#192437)] px-3 py-1.5 text-xs font-medium text-[var(--qa-text,#ecf1f8)]"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -310,17 +360,17 @@ export function FindingsTriageView({
             </button>
             <button
               type="button"
-              disabled={selectedIds.length === 0 || retesting}
-              onClick={() => void triggerRetest(selectedIds)}
+              disabled={visibleSelection.length === 0 || mutating || loading || !!listError}
+              onClick={() => void triggerRetest(visibleSelection)}
               className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--qa-primary,#55dac2)] px-3 py-1.5 text-xs font-semibold text-[var(--qa-primary-ink,#0b221f)] disabled:opacity-40"
             >
               <Play className="h-3.5 w-3.5" />
-              {retesting ? 'Starting Retest...' : `Retest Selected (${selectedIds.length})`}
+              {retesting ? 'Starting Retest...' : `Retest Selected (${visibleSelection.length})`}
             </button>
           </div>
         </div>
 
-        <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-6">
+        <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-7">
           <div className="relative lg:col-span-2">
             <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[var(--qa-subtle,#8192a8)]" />
             <input
@@ -336,7 +386,11 @@ export function FindingsTriageView({
           <select
             aria-label="Filter by Project"
             value={projectFilter}
-            onChange={(e) => setProjectFilter(e.target.value)}
+            onChange={(e) => {
+              changeScope();
+              setProjectFilter(e.target.value);
+              setEnvironmentFilter('');
+            }}
             className="rounded-lg border border-[var(--qa-border,#2b394d)] bg-[var(--qa-bg,#0c111b)] px-2.5 py-1.5 text-xs text-[var(--qa-text,#ecf1f8)]"
           >
             <option value="">All Projects</option>
@@ -348,9 +402,21 @@ export function FindingsTriageView({
           </select>
 
           <select
+            aria-label="Filter by Environment"
+            value={environmentFilter}
+            onChange={(e) => { changeScope(); setEnvironmentFilter(e.target.value); }}
+            className="rounded-lg border border-[var(--qa-border,#2b394d)] bg-[var(--qa-bg,#0c111b)] px-2.5 py-1.5 text-xs text-[var(--qa-text,#ecf1f8)]"
+          >
+            <option value="">All Environments</option>
+            {environments.map(([id, name]) => (
+              <option key={id} value={id}>{name} · {id.slice(0, 8)}</option>
+            ))}
+          </select>
+
+          <select
             aria-label="Filter by Run"
             value={runFilter}
-            onChange={(e) => setRunFilter(e.target.value)}
+            onChange={(e) => { changeScope(); setRunFilter(e.target.value); }}
             className="rounded-lg border border-[var(--qa-border,#2b394d)] bg-[var(--qa-bg,#0c111b)] px-2.5 py-1.5 text-xs text-[var(--qa-text,#ecf1f8)]"
           >
             <option value="">All Runs</option>
@@ -421,7 +487,14 @@ export function FindingsTriageView({
       <div className={`grid grid-cols-1 gap-4 ${activeFindingId ? 'lg:grid-cols-12' : ''}`}>
         <div className={activeFindingId ? 'lg:col-span-7' : ''}>
           <div className="qa-panel overflow-x-auto rounded-xl border border-[var(--qa-border,#2b394d)] bg-[var(--qa-surface,#151e2d)]">
-            {filteredItems.length === 0 ? (
+            {loading ? (
+              <p role="status" className="p-5 text-sm">Loading findings…</p>
+            ) : listError ? (
+              <div role="alert" className="space-y-2 p-5 text-sm">
+                <p>Could not load findings. {listError}</p>
+                <button type="button" className="qa-btn-secondary" onClick={refresh}>Retry findings</button>
+              </div>
+            ) : filteredItems.length === 0 ? (
               <div className="p-8 text-center text-xs text-[var(--qa-muted,#a0b0c5)]">
                 No findings match the current filters.
               </div>
@@ -454,6 +527,12 @@ export function FindingsTriageView({
                     return (
                       <tr
                         key={f.id}
+                        data-finding-id={f.id}
+                        data-project-id={f.project_id}
+                        data-environment-id={f.environment_id}
+                        data-run-id={f.last_seen_run_id}
+                        data-rule-id={f.rule_id}
+                        data-lifecycle={f.lifecycle}
                         className={`transition ${
                           isSelected ? 'bg-[var(--qa-surface-2,#192437)]' : 'hover:bg-[var(--qa-surface-2,#192437)]/50'
                         }`}
@@ -469,12 +548,16 @@ export function FindingsTriageView({
                         <td className="px-3 py-2.5">
                           <button
                             type="button"
-                            onClick={() => setActiveFindingId(f.id)}
+                            onClick={() => selectFinding(f.id)}
                             className="text-left hover:underline"
                           >
                             <div className="font-semibold text-[var(--qa-text,#ecf1f8)]">{f.title}</div>
                             <div className="font-mono text-[10px] text-[var(--qa-subtle,#8192a8)]">
-                              {f.rule_id} {f.project_name ? `· ${f.project_name}` : ''}
+                              <span>{f.rule_id}</span> {f.project_name ? `· ${f.project_name}` : ''}
+                              {f.environment_name && ` · ${f.environment_name}`}
+                            </div>
+                            <div className="mt-1 break-all font-mono text-[11px]">
+                              {f.affected_urls?.[0]}
                             </div>
                           </button>
                         </td>
@@ -496,14 +579,14 @@ export function FindingsTriageView({
                           <div className="flex items-center gap-2">
                             <button
                               type="button"
-                              onClick={() => setActiveFindingId(f.id)}
+                              onClick={() => selectFinding(f.id)}
                               className="rounded border border-[var(--qa-border,#2b394d)] px-2 py-1 text-[11px] text-[var(--qa-text,#ecf1f8)] hover:border-[var(--qa-primary,#55dac2)]"
                             >
                               Details
                             </button>
                             <button
                               type="button"
-                              disabled={retesting}
+                              disabled={mutating}
                               onClick={() => void triggerRetest([f.id])}
                               className="rounded border border-[var(--qa-primary,#55dac2)]/40 px-2 py-1 text-[11px] text-[var(--qa-primary,#55dac2)] hover:bg-[var(--qa-primary,#55dac2)]/10"
                             >
@@ -522,28 +605,50 @@ export function FindingsTriageView({
 
         {/* Finding Detail & Triage Drawer */}
         {activeFindingId && (
-          <aside className="qa-panel space-y-4 rounded-xl border border-[var(--qa-border,#2b394d)] bg-[var(--qa-surface,#151e2d)] p-5 lg:col-span-5">
+          <aside
+            role="region"
+            aria-label="Finding details"
+            data-finding-id={detail?.finding.id}
+            data-project-id={detail?.finding.project_id}
+            data-environment-id={detail?.finding.environment_id}
+            data-run-id={detail?.finding.last_seen_run_id}
+            data-rule-id={detail?.finding.rule_id}
+            data-lifecycle={detail?.finding.lifecycle}
+            className="qa-panel space-y-4 rounded-xl border border-[var(--qa-border,#2b394d)] bg-[var(--qa-surface,#151e2d)] p-5 lg:col-span-5"
+          >
             <div className="flex items-start justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-[var(--qa-text,#ecf1f8)]">
-                  {detail?.finding.title ?? 'Loading finding...'}
+                  {detail?.finding.title ?? 'Finding details'}
                 </h3>
                 <div className="font-mono text-[11px] text-[var(--qa-subtle,#8192a8)]">{activeFindingId}</div>
               </div>
               <button
                 type="button"
                 aria-label="Close finding details"
-                onClick={() => setActiveFindingId(null)}
+                onClick={() => selectFinding(null)}
                 className="rounded-lg border border-[var(--qa-border,#2b394d)] p-1 text-[var(--qa-muted,#a0b0c5)] hover:text-[var(--qa-text,#ecf1f8)]"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            {detailLoading && !detail ? (
-              <div className="h-32 animate-pulse rounded-lg bg-[var(--qa-surface-2,#192437)]" />
+            {detailLoading ? (
+              <p role="status" className="text-sm">Loading finding…</p>
+            ) : detailRequest.error ? (
+              <div role="alert" className="space-y-2 text-sm">
+                <p>Could not load finding details. {detailRequest.error}</p>
+                <button type="button" className="qa-btn-secondary" onClick={detailRequest.retry}>Retry details</button>
+              </div>
             ) : detail ? (
               <div className="space-y-4 text-xs">
+                <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 break-all">
+                  <dt>Rule</dt><dd className="font-mono">{detail.finding.rule_id}</dd>
+                  <dt>Project</dt><dd className="font-mono">{detail.finding.project_id}</dd>
+                  <dt>Environment</dt><dd className="font-mono">{detail.finding.environment_id}</dd>
+                  <dt>Last seen in</dt><dd className="font-mono">{detail.finding.last_seen_run_id ?? 'Unavailable'}</dd>
+                  <dt>Lifecycle</dt><dd>{detail.finding.lifecycle}</dd>
+                </dl>
                 <div className="flex flex-wrap gap-2">
                   <span className={`rounded border px-2 py-0.5 uppercase ${severityBadgeClass(detail.finding.severity)}`}>
                     {detail.finding.severity}
@@ -570,9 +675,9 @@ export function FindingsTriageView({
                   <div className="font-semibold text-[var(--qa-muted,#a0b0c5)]">
                     Affected URLs ({detail.finding.affected_urls?.length ?? 0})
                   </div>
-                  <ul className="mt-1 max-h-28 space-y-1 overflow-y-auto rounded-lg border border-[var(--qa-border,#2b394d)] bg-[var(--qa-bg,#0c111b)] p-2 font-mono text-[11px] text-[var(--qa-text,#ecf1f8)]">
+                  <ul aria-label="Affected URLs" className="mt-1 max-h-28 space-y-1 overflow-y-auto rounded-lg border border-[var(--qa-border,#2b394d)] bg-[var(--qa-bg,#0c111b)] p-2 font-mono text-[11px] text-[var(--qa-text,#ecf1f8)]">
                     {(detail.finding.affected_urls ?? []).map((u) => (
-                      <li key={u} className="truncate">
+                      <li key={u} className="break-all">
                         {u}
                       </li>
                     ))}
@@ -583,11 +688,13 @@ export function FindingsTriageView({
                   <h3 className="font-semibold">Recent occurrences</h3>
                   {detail.occurrences.length === 0 && <p>No retained occurrences.</p>}
                   {detail.occurrences.map((occurrence) => (
-                    <details key={occurrence.id} className="rounded border border-[var(--qa-border)] p-2">
+                    <details key={occurrence.id} data-occurrence-id={occurrence.id} data-run-id={occurrence.run_id}
+                      className="rounded border border-[var(--qa-border)] p-2">
                       <summary className="cursor-pointer break-all">
-                        {occurrence.page_url} · {occurrence.profile_name ?? occurrence.profile_id ?? 'Page-level'}
+                        <span>{occurrence.page_url}</span> · {occurrence.profile_name ?? occurrence.profile_id ?? 'Page-level'}
                       </summary>
                       <div className="mt-2 space-y-1 break-words">
+                        <p>Occurrence <code>{occurrence.id}</code></p>
                         {occurrence.engine_id && <p>Engine {occurrence.engine_id}</p>}
                         {occurrence.selector && <p>Selector <code>{occurrence.selector}</code></p>}
                         {occurrence.expected && <p><strong>Expected</strong> {occurrence.expected}</p>}
@@ -609,7 +716,8 @@ export function FindingsTriageView({
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <select
                       aria-label="Triage Lifecycle"
-                      value={triageLifecycle}
+                      value={triageLifecycle || detail.finding.lifecycle}
+                      disabled={mutating}
                       onChange={(e) => setTriageLifecycle(e.target.value)}
                       className="rounded-lg border border-[var(--qa-border,#2b394d)] bg-[var(--qa-bg,#0c111b)] px-2.5 py-1.5 text-xs text-[var(--qa-text,#ecf1f8)]"
                     >
@@ -624,6 +732,7 @@ export function FindingsTriageView({
                       aria-label="Triage Comment"
                       placeholder="Triage note / rationale..."
                       value={triageComment}
+                      disabled={mutating}
                       onChange={(e) => setTriageComment(e.target.value)}
                       className="rounded-lg border border-[var(--qa-border,#2b394d)] bg-[var(--qa-bg,#0c111b)] px-2.5 py-1.5 text-xs text-[var(--qa-text,#ecf1f8)]"
                     />
@@ -631,14 +740,14 @@ export function FindingsTriageView({
                   <div className="flex flex-wrap gap-2 pt-1">
                     <button
                       type="submit"
-                      disabled={triageSaving}
+                      disabled={mutating}
                       className="rounded-lg bg-[var(--qa-primary,#55dac2)] px-3 py-1.5 text-xs font-semibold text-[var(--qa-primary-ink,#0b221f)] disabled:opacity-50"
                     >
                       {triageSaving ? 'Saving...' : 'Update Lifecycle'}
                     </button>
                     <button
                       type="button"
-                      disabled={retesting}
+                      disabled={mutating}
                       onClick={() => void triggerRetest([detail.finding.id])}
                       className="inline-flex items-center gap-1 rounded-lg border border-[var(--qa-border,#2b394d)] bg-[var(--qa-bg,#0c111b)] px-3 py-1.5 text-xs font-medium text-[var(--qa-text,#ecf1f8)]"
                     >
