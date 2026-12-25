@@ -1,0 +1,32 @@
+{
+  "name": "@qa/discovery",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run src/ssrf.test.ts src/url-normalizer.test.ts",
+    "test:integration": "vitest run src/crawler.integration.test.ts"
+  },
+  "dependencies": {
+    "@qa/contracts": "workspace:*",
+    "playwright": "1.66.0",
+    "css-select": "7.0.0",
+    "domutils": "4.1.2",
+    "htmlparser2": "12.0.0"
+  },
+  "devDependencies": {
+    "@qa/fixture-site": "workspace:*",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

@@ -1,0 +1,19 @@
+services:
+  db:
+    image: postgres:17-bookworm@sha256:3645570cccdfa447589da9f57dd740faa29b30938e861289a5574b6ca6b03826
+    environment:
+      POSTGRES_USER: qa_migration
+      POSTGRES_DB: qa_community
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?generated password required}
+    ports:
+      - "127.0.0.1:${DB_PORT:?generated port required}:5432"
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      # The temporary initialization server accepts Unix sockets before TCP is ready.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "qa_migration", "-d", "qa_community"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+volumes:
+  db_data: {}

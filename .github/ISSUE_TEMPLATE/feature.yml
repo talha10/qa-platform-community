@@ -1,0 +1,42 @@
+name: Suggest an improvement
+description: Explain the task, the obstacle and a way to verify a better outcome.
+title: "[Feature] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check ROADMAP.md and existing issues first. For security concerns, follow SECURITY.md privately.
+        Describe a synthetic example. Never include customer details or private code.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Who needs this and why?
+      description: Describe the task and what currently prevents or slows it.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Desired outcome
+      description: Describe the smallest useful change and any workaround you tried.
+    validations:
+      required: true
+  - type: textarea
+    id: validation
+    attributes:
+      label: How could we verify it?
+      description: Suggest a local fixture, an expected result and an edge case that should still work.
+    validations:
+      required: true
+  - type: textarea
+    id: tradeoffs
+    attributes:
+      label: Dependencies and trade-offs
+      description: Note any changes to permissions, storage, cost or network access. The core workflow must run without a paid service.
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Public disclosure check
+      options:
+        - label: My example contains only public or synthetic information.
+          required: true

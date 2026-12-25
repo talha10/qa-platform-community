@@ -1,0 +1,21 @@
+{
+  "source": "Synthetic products page, one finding from the JSON export",
+  "scopeMode": "EXACT_URL",
+  "modules": [
+    "playwright_health",
+    "html_seo",
+    "broken_links",
+    "axe_a11y"
+  ],
+  "status": "completed",
+  "finding": {
+    "ruleId": "axe-image-alt",
+    "category": "a11y",
+    "severity": "critical",
+    "title": "Images must have alternative text (1 node(s))",
+    "remediation": "Images must have alternative text. Reference: https://dequeuniversity.com/rules/axe/4.14/image-alt?application=playwright",
+    "affectedUrls": [
+      "http://127.0.0.1:13100/products"
+    ]
+  }
+}

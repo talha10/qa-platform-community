@@ -1,0 +1,32 @@
+{
+  "name": "qa-platform-community",
+  "version": "0.1.0-alpha",
+  "private": true,
+  "packageManager": "pnpm@10.6.5",
+  "engines": {
+    "node": ">=22.23.4 <23",
+    "pnpm": "10.6.5"
+  },
+  "scripts": {
+    "build": "pnpm -r --if-present build",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm -r --if-present test",
+    "verify": "pnpm build && pnpm typecheck && pnpm test",
+    "setup:local": "node scripts/local.mjs setup",
+    "start": "node scripts/local.mjs start",
+    "stop:db": "node scripts/local.mjs stop",
+    "verify:local": "node scripts/local.mjs verify",
+    "smoke:local": "node scripts/local.mjs smoke"
+  },
+  "license": "Apache-2.0",
+  "devDependencies": {
+    "@types/node": "22.20.8"
+  },
+  "pnpm": {
+    "overrides": {
+      "semver@>=7.0.0 <7.8.6": "7.8.6",
+      "@opentelemetry/api": "1.9.0",
+      "postcss@8.4.31": "8.5.35"
+    }
+  }
+}

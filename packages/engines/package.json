@@ -1,0 +1,42 @@
+{
+  "name": "@qa/engines",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./seo-sandbox.cjs": "./dist/seo-sandbox.cjs"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && esbuild src/seo-sandbox.ts --bundle --platform=node --format=cjs --target=node22 --outfile=dist/seo-sandbox.cjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run src/phase4-security.test.ts src/seo.test.ts",
+    "test:integration": "vitest run src/engines.integration.test.ts src/phase2-engines.integration.test.ts"
+  },
+  "dependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@qa/contracts": "workspace:*",
+    "@qa/discovery": "workspace:*",
+    "@qa/evidence": "workspace:*",
+    "axe-core": "4.14.1",
+    "lighthouse": "13.9.1",
+    "pixelmatch": "8.0.0",
+    "playwright": "1.66.0",
+    "pngjs": "7.0.0",
+    "css-select": "7.0.0",
+    "domutils": "4.1.2",
+    "htmlparser2": "12.0.0"
+  },
+  "devDependencies": {
+    "@qa/fixture-site": "workspace:*",
+    "@types/pngjs": "6.0.5",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

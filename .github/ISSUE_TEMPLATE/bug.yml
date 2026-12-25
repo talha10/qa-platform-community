@@ -1,0 +1,56 @@
+name: Reproduce a bug
+description: Describe a reproducible failure using synthetic data.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a possible vulnerability, stop here and follow SECURITY.md privately.
+        Keep reports public-safe. Use the bundled fixture or invented input.
+        Never attach logs, traces, screenshots, cookies, exports or configuration files.
+  - type: input
+    id: revision
+    attributes:
+      label: Version or commit
+      description: Give the release tag or short commit ID you tested.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the OS and relevant Node, pnpm, Docker, browser and viewport versions or settings. Omit usernames, machine names and paths.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Start from a clean fixture state. Include the page path, engine, scope and profile when relevant.
+      placeholder: |
+        1. Select the fixture project.
+        2. Audit /products with accessibility enabled.
+        3. Open the Accessibility tab.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+      description: Which rule, status, measurement or user action should have worked?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Observed result
+      description: Describe the outcome in your own words. Include a rule ID or sanitized error code if available.
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Public disclosure check
+      options:
+        - label: I removed private targets, personal information, raw evidence and credentials.
+          required: true

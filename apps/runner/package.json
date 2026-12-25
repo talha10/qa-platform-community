@@ -1,0 +1,31 @@
+{
+  "name": "@qa/runner",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "tsx src/index.ts",
+    "start": "node dist/index.js",
+    "test": "vitest run src/index.test.ts",
+    "test:integration": "vitest run src/runner.integration.test.ts"
+  },
+  "dependencies": {
+    "@qa/agent-runtime": "workspace:*",
+    "@qa/contracts": "workspace:*",
+    "@qa/db": "workspace:*",
+    "@qa/discovery": "workspace:*",
+    "@qa/domain": "workspace:*",
+    "@qa/engines": "workspace:*",
+    "@qa/evidence": "workspace:*",
+    "@qa/orchestrator": "workspace:*"
+  },
+  "devDependencies": {
+    "@qa/fixture-site": "workspace:*",
+    "typescript": "5.9.3",
+    "tsx": "4.23.16",
+    "vitest": "5.1.2"
+  }
+}

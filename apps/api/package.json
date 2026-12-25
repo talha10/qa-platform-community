@@ -1,0 +1,37 @@
+{
+  "name": "@qa/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/server.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "tsx watch src/server.ts",
+    "start": "node dist/server.js",
+    "test": "vitest run src/index.test.ts",
+    "test:integration": "vitest run src/api.integration.test.ts src/tenant.integration.test.ts"
+  },
+  "dependencies": {
+    "@fastify/cookie": "11.1.5",
+    "@fastify/cors": "10.1.0",
+    "@qa/agent-runtime": "workspace:*",
+    "@qa/api-testing": "workspace:*",
+    "@qa/contracts": "workspace:*",
+    "@qa/db": "workspace:*",
+    "@qa/discovery": "workspace:*",
+    "@qa/domain": "workspace:*",
+    "@qa/engines": "workspace:*",
+    "@qa/evidence": "workspace:*",
+    "@qa/orchestrator": "workspace:*",
+    "@qa/plugins-mcp": "workspace:*",
+    "@qa/reporting": "workspace:*",
+    "fastify": "5.12.9",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "tsx": "4.23.16",
+    "vitest": "5.1.2"
+  }
+}
