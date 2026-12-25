@@ -369,7 +369,7 @@ export function RunBuilderWizard({
       const base = environment?.base_url ?? '';
       if (pid !== config.projectId || eid !== config.environmentId) {
         setPreflight(null);
-        setConfig((prev) => ({
+        setConfig((prev) => prev.projectId !== config.projectId || prev.environmentId !== config.environmentId ? prev : ({
           ...prev,
           projectId: pid,
           environmentId: eid,
@@ -388,7 +388,10 @@ export function RunBuilderWizard({
       const raw = window.localStorage.getItem(`qa-run-builder-draft:${config.projectId}`);
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<RunBuilderConfig>;
-        setConfig((prev) => ({ ...prev, ...parsed, projectId: config.projectId, selectionInventoryId: null, selectedInventoryUrls: [] }));
+        // A queued draft must never restore a target the user has already left.
+        setConfig((prev) => prev.projectId !== config.projectId || prev.environmentId !== config.environmentId
+          ? prev
+          : { ...prev, ...parsed, projectId: prev.projectId, selectionInventoryId: null, selectedInventoryUrls: [] });
       }
     } catch {
       // Ignore corrupt draft

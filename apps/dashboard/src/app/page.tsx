@@ -227,7 +227,6 @@ export default function DashboardPage() {
         apiFetch<{ connections: Array<Record<string, unknown>>; checks: Array<Record<string, unknown>>; executions: Array<Record<string, unknown>> }>('/api/v1/db-checks'),
         apiFetch<{ registry: CapabilityEntry[]; runners: Array<Record<string, unknown>>; tools: Array<Record<string, unknown>> }>('/api/v1/capabilities/registry'),
       ]);
-      setProjects(pRes.projects);
       setRuns(rRes.runs);
       setFindings(fRes.findings);
       setRunners(regRes.runners);
@@ -252,6 +251,8 @@ export default function DashboardPage() {
         const { environments } = await apiFetch<{ environments: Environment[] }>(`/api/v1/projects/${project.id}/environments`);
         return [project.id, environments] as const;
       })));
+      // Publish the project list and its authorization choices in the same render.
+      setProjects(pRes.projects);
       setEnvsByProject(envMap);
       setWorkspaceStatus('ready');
 
@@ -629,7 +630,17 @@ export default function DashboardPage() {
         />
       )}
 
-      {tab === 'run-builder' && (
+      {tab === 'run-builder' && workspaceStatus !== 'ready' && (
+        <section aria-label="Audit setup status" className="qa-panel space-y-3 p-5">
+          <p role="status">{workspaceStatus === 'loading'
+            ? 'Loading projects and authorized environments…'
+            : 'Projects and authorized environments are unavailable.'}</p>
+          {workspaceStatus === 'unavailable' && (
+            <button type="button" className="qa-btn-secondary" onClick={() => void loadAll()}>Retry</button>
+          )}
+        </section>
+      )}
+      {tab === 'run-builder' && workspaceStatus === 'ready' && (
         <RunBuilderWizard
           projects={projects}
           environmentsByProject={envsByProject}

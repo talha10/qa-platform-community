@@ -118,7 +118,14 @@ test('Phase 1 E2E: Login, Preflight, Start Audit Run, Inspect Inventory & Findin
   await page.getByLabel('Expected value').fill('About');
   await page.getByRole('button', { name: 'Save case' }).click();
   await expect(page.getByText('About page title', { exact: true })).toBeVisible();
+  // The endpoint runs a browser before returning the persisted execution.
+  const executionResponse = page.waitForResponse((response) =>
+    response.request().method() === 'POST' &&
+    /^\/api\/v1\/test-cases\/[a-f0-9-]{36}\/run$/.test(new URL(response.url()).pathname));
   await page.getByRole('button', { name: 'Execute', exact: true }).click();
+  const execution = await executionResponse;
+  expect(execution.ok()).toBe(true);
+  expect((await execution.json()).execution).toMatchObject({ status: 'passed' });
   await expect(page.getByText('Case execution: passed')).toBeVisible();
   await page.getByRole('button', { name: 'Case history' }).click();
   await expect(page.getByRole('region', { name: 'Test case history' }).getByText(/passed · revision 1/)).toBeVisible();
@@ -207,13 +214,33 @@ test('selects the correct environment for two same-name fixture projects and reu
   const replay = await createIsolatedFixtureProject(page, 'identity-about', name, 'http://127.0.0.1:13100/about');
   expect(replay.project.id).toBe(second.project.id);
   expect(replay.environment.id).toBe(second.environment.id);
-  await page.reload();
-  await page.getByLabel('Workspace navigation').getByRole('button', { name: 'Website Audits', exact: true }).click();
+  // Hold a real response until the user attempts to open the builder. No response is mocked.
+  const path = '**/api/v1/projects/' + second.project.id + '/environments';
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(path, async (route) => {
+    await gate;
+    await route.continue();
+  }, { times: 1 });
   const projects = page.getByLabel('Project', { exact: true });
-  for (const { project, environment } of [first, second]) {
+  try {
+    const pending = page.waitForRequest(path);
+    await page.reload();
+    await pending;
+    await page.getByLabel('Workspace navigation').getByRole('button', { name: 'Website Audits', exact: true }).click();
+    await expect(page.getByText('Loading projects and authorized environments…', { exact: true })).toBeVisible();
+    await expect(projects).toHaveCount(0);
+  } finally {
+    release();
+  }
+  for (const { project, environment } of [first, second, first]) {
     await projects.selectOption(project.id);
+    await expect(projects).toHaveValue(project.id);
     await expect(projects.locator('option:checked')).toHaveText(new RegExp(`${name}.*${project.id.slice(0, 8)}.*Fixture`));
     await expect(page.getByLabel('Authorized Environment')).toHaveValue(environment.id);
     await expect(page.getByLabel('Authorized Environment').locator('option:checked')).toContainText(environment.base_url);
+    await page.getByRole('button', { name: 'Next', exact: true }).click();
+    await expect(page.getByLabel('Seed URL')).toHaveValue(environment.base_url);
+    await page.getByRole('button', { name: 'Previous', exact: true }).click();
   }
 });
